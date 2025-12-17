@@ -1,0 +1,11 @@
+# sqrt from MEM[909] into MEM[150]
+# Setup: MEM[909]=81
+# ACC must be destination address for SQRT result (variant 20)
+# EXPECT MEM[909] = 81
+# EXPECT MEM[150] = 9
+
+LOAD_CONST 81
+WRITE_MEM 909
+
+LOAD_CONST 150
+SQRT 909

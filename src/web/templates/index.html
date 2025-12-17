@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>UVM Assembler/Interpreter Web</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1><i class="fas fa-microchip"></i> UVM Assembler & Interpreter</h1>
+            <p class="subtitle">Веб-версия ассемблера и интерпретатора (Variant 20, algebraic syntax)</p>
+        </header>
+
+        <div class="main-grid">
+            <!-- Левая колонка: редактор и управление -->
+            <div class="editor-section">
+                <h2 class="section-title"><i class="fas fa-code"></i> Редактор программы (TEXT)</h2>
+
+                <textarea id="editor" placeholder="Введите программу (Variant 20)..."># Variant 20 (ACC-machine)
+# Commands:
+#   LOAD_CONST <const>   (or LOAD <const>)
+#   READ_MEM             (or READ)
+#   WRITE_MEM <addr>     (or STORE <addr>)
+#   SQRT <addr>
+#
+# Example: ACC=123; MEM[100]=ACC; ACC=100; ACC=MEM[ACC]
+LOAD_CONST 123
+WRITE_MEM 100
+LOAD_CONST 100
+READ_MEM</textarea>
+
+                <div class="controls">
+                    <div class="control-group">
+                        <label for="memSize"><i class="fas fa-memory"></i> Размер памяти (слов):</label>
+                        <input type="number" id="memSize" value="65536" min="1">
+                    </div>
+
+                    <div class="control-group">
+                        <label for="regsCount"><i class="fas fa-registered"></i> Количество регистров (совместимость):</label>
+                        <input type="number" id="regsCount" value="32" min="1" max="1024">
+                    </div>
+
+                    <div class="control-group">
+                        <label for="dumpRange"><i class="fas fa-database"></i> Диапазон дампа:</label>
+                        <input type="text" id="dumpRange" value="100-220" placeholder="start-end">
+                    </div>
+                </div>
+
+                <div class="buttons">
+                    <button id="runBtn" class="btn btn-primary">
+                        <i class="fas fa-play"></i> Assemble & Run
+                    </button>
+                    <button id="downloadBinBtn" class="btn btn-secondary">
+                        <i class="fas fa-download"></i> Скачать .bin
+                    </button>
+                    <button id="saveCsvBtn" class="btn btn-success">
+                        <i class="fas fa-save"></i> Сохранить .txt
+                    </button>
+                    <button id="clearBtn" class="btn btn-danger">
+                        <i class="fas fa-trash"></i> Очистить
+                    </button>
+                </div>
+
+                <div class="examples">
+                    <h3><i class="fas fa-graduation-cap"></i> Примеры программ:</h3>
+                    <div class="example-buttons">
+                        <button class="example-btn" data-example="load_store">LOAD/STORE</button>
+                        <button class="example-btn" data-example="sqrt_simple">SQRT()</button>
+                        <button class="example-btn" data-example="copy_array">Копирование массива</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Правая колонка: вывод и результаты -->
+            <div class="output-section">
+                <h2 class="section-title"><i class="fas fa-terminal"></i> Результаты</h2>
+
+                <div id="status" class="status"></div>
+
+                <div class="log-area">
+                    <h3><i class="fas fa-list"></i> Лог выполнения:</h3>
+                    <div id="logOutput" class="output-area"></div>
+                </div>
+
+                <div class="memory-dump">
+                    <h3><i class="fas fa-table"></i> Дамп памяти:</h3>
+                    <div class="table-container">
+                        <table id="memoryTable">
+                            <thead>
+                                <tr>
+                                    <th>Адрес</th>
+                                    <th>Значение</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <!-- Данные будут заполнены JavaScript -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="registers-info">
+                    <h3><i class="fas fa-sliders-h"></i> Регистры (первые 8, R0=ACC):</h3>
+                    <div id="registersOutput" class="output-area"></div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        // DOM
+        const editor = document.getElementById('editor');
+        const runBtn = document.getElementById('runBtn');
+        const downloadBinBtn = document.getElementById('downloadBinBtn');
+        const saveCsvBtn = document.getElementById('saveCsvBtn');
+        const clearBtn = document.getElementById('clearBtn');
+        const status = document.getElementById('status');
+        const logOutput = document.getElementById('logOutput');
+        const memoryTable = document.getElementById('memoryTable');
+        const registersOutput = document.getElementById('registersOutput');
+    
+        // Examples
+        document.querySelectorAll('.example-btn').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const exampleName = btn.dataset.example;
+                const response = await fetch(`/api/example/${exampleName}`);
+                const data = await response.json();
+    
+                if (data.success) {
+                    // backend keeps key "csv" for compatibility, but it contains TEXT program
+                    editor.value = data.csv;
+                    showStatus('Пример загружен!', 'success');
+                } else {
+                    showStatus('Ошибка загрузки примера', 'error');
+                }
+            });
+        });
+    
+        // Run
+        runBtn.addEventListener('click', async () => {
+            const programText = editor.value;
+            const memSize = document.getElementById('memSize').value;
+            const regsCount = document.getElementById('regsCount').value;
+            const dumpRange = document.getElementById('dumpRange').value;
+    
+            runBtn.innerHTML = '<div class="loading"></div> Выполнение...';
+            runBtn.disabled = true;
+    
+            try {
+                const response = await fetch('/api/assemble_run', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        csv: programText,
+                        mem_size: memSize,
+                        regs_count: regsCount,
+                        dump_range: dumpRange
+                    })
+                });
+    
+                const data = await response.json();
+    
+                if (data.success) {
+                    showStatus('Программа успешно выполнена!', 'success');
+    
+                    logOutput.innerHTML = `
+    IR представление:\n${JSON.stringify(data.ir, null, 2)}\n\n
+    ${data.log}\n
+    ACC: ${typeof data.acc !== 'undefined' ? data.acc : '(n/a)'}\n
+    Двоичный размер: ${data.binary_size} байт\n
+    Hex: ${data.binary_hex}
+                    `;
+    
+                    updateMemoryTable(data.mem_dump);
+                    updateRegistersInfo(data.registers);
+                } else {
+                    showStatus(`Ошибка: ${data.error}`, 'error');
+                    logOutput.innerHTML = data.traceback || data.error;
+                }
+            } catch (error) {
+                showStatus(`Ошибка сети: ${error.message}`, 'error');
+                logOutput.innerHTML = error.stack || error.message;
+            } finally {
+                runBtn.innerHTML = '<i class="fas fa-play"></i> Assemble & Run';
+                runBtn.disabled = false;
+            }
+        });
+    
+        // Download .bin
+        downloadBinBtn.addEventListener('click', async () => {
+            const programText = editor.value;
+    
+            downloadBinBtn.innerHTML = '<div class="loading"></div> Генерация...';
+            downloadBinBtn.disabled = true;
+    
+            try {
+                const response = await fetch('/api/download_binary', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ csv: programText })
+                });
+    
+                if (response.ok) {
+                    const blob = await response.blob();
+                    const url = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'program.bin';
+                    document.body.appendChild(a);
+                    a.click();
+                    window.URL.revokeObjectURL(url);
+                    document.body.removeChild(a);
+                    showStatus('Бинарный файл скачан!', 'success');
+                } else {
+                    const error = await response.json();
+                    showStatus(`Ошибка: ${error.error}`, 'error');
+                }
+            } catch (error) {
+                showStatus(`Ошибка: ${error.message}`, 'error');
+            } finally {
+                downloadBinBtn.innerHTML = '<i class="fas fa-download"></i> Скачать .bin';
+                downloadBinBtn.disabled = false;
+            }
+        });
+    
+        // Save program text
+        saveCsvBtn.addEventListener('click', async () => {
+            const programText = editor.value;
+            const filename = prompt('Введите имя файла (без расширения):', 'program');
+    
+            if (!filename) return;
+    
+            saveCsvBtn.innerHTML = '<div class="loading"></div> Сохранение...';
+            saveCsvBtn.disabled = true;
+    
+            try {
+                const response = await fetch('/api/save_csv', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        csv: programText,
+                        filename: filename
+                    })
+                });
+    
+                if (response.ok) {
+                    const blob = await response.blob();
+                    const url = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = filename.endsWith('.txt') ? filename : `${filename}.txt`;
+                    document.body.appendChild(a);
+                    a.click();
+                    window.URL.revokeObjectURL(url);
+                    document.body.removeChild(a);
+                    showStatus('Файл сохранен!', 'success');
+                } else {
+                    const error = await response.json();
+                    showStatus(`Ошибка: ${error.error}`, 'error');
+                }
+            } catch (error) {
+                showStatus(`Ошибка: ${error.message}`, 'error');
+            } finally {
+                saveCsvBtn.innerHTML = '<i class="fas fa-save"></i> Сохранить .txt';
+                saveCsvBtn.disabled = false;
+            }
+        });
+    
+        // Clear
+        clearBtn.addEventListener('click', () => {
+            if (confirm('Очистить редактор?')) {
+                editor.value = '';
+                showStatus('Редактор очищен', 'success');
+            }
+        });
+    
+        // UI helpers
+        function showStatus(message, type) {
+            status.style.display = 'block';
+            status.textContent = message;
+            status.className = `status ${type}`;
+            setTimeout(() => { status.style.display = 'none'; }, 5000);
+        }
+    
+        function updateMemoryTable(memDump) {
+            const tbody = memoryTable.querySelector('tbody');
+            tbody.innerHTML = '';
+    
+            if (!memDump || memDump.length === 0) {
+                const row = tbody.insertRow();
+                const cell = row.insertCell();
+                cell.colSpan = 2;
+                cell.textContent = 'Нет данных для отображения';
+                return;
+            }
+    
+            memDump.forEach(item => {
+                const row = tbody.insertRow();
+                row.insertCell().textContent = item.address;
+                row.insertCell().textContent = item.value;
+            });
+        }
+    
+        function updateRegistersInfo(registers) {
+            if (!registers || registers.length === 0) {
+                registersOutput.textContent = 'Нет данных о регистрах';
+                return;
+            }
+    
+            const first8 = registers.slice(0, 8);
+            registersOutput.innerHTML = first8.map((value, index) =>
+                `R${index}: ${value} (0x${value.toString(16)})`
+            ).join('\n');
+    
+            if (registers.length > 8) {
+                registersOutput.innerHTML += `\n\n... и еще ${registers.length - 8} регистров`;
+            }
+        }
+    
+        window.addEventListener('load', () => {
+            showStatus('Готов к работе! Введите программу (Variant 20) и нажмите "Assemble & Run"', 'success');
+        });
+    </script>
+    
+</body>
+</html>
